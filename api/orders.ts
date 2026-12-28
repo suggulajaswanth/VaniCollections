@@ -1,0 +1,73 @@
+import { timingSafeEqual } from 'node:crypto'
+import type { VercelRequest, VercelResponse } from '@vercel/node'
+import { neon } from '@neondatabase/serverless'
+import { head } from '@vercel/blob'
+
+const MAX_FIELD_LENGTH = 1000
+const IMAGE_DOMAINS = ['.public.blob.vercel-storage.com', '.blob.vercel-storage.com']
+
+function jsonError(res: VercelResponse, status: number, error: string) {
+  return res.status(status).json({ error })
+}
+
+function validBlobUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 2048) return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && IMAGE_DOMAINS.some(domain => url.hostname.endsWith(domain))
+  } catch { return false }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (!process.env.DATABASE_URL) return jsonError(res, 503, 'Database is not configured yet.')
+  if (req.method === 'POST') {
+    const body = typeof req.body === 'string' ? JSON.parse(req.body) as Record<string, unknown> : req.body as Record<string, unknown>
+    if (!body || typeof body !== 'object') return jsonError(res, 400, 'Invalid order details.')
+    const fields = ['receiver_name', 'receiver_city', 'receiver_pin', 'receiver_address', 'receiver_mobile', 'receiver_state'] as const
+    const values = fields.map(field => body[field])
+    if (values.some(value => typeof value !== 'string' || !value.trim() || value.length > MAX_FIELD_LENGTH)) {
+      return jsonError(res, 400, 'Please complete all delivery details.')
+    }
+    const [name, city, pin, address, mobile, state] = values as string[]
+    if (!/^\d{6}$/.test(pin.trim())) return jsonError(res, 400, 'Enter a valid 6-digit PIN code.')
+    if (!/^[0-9+()\s-]{8,16}$/.test(mobile.trim())) return jsonError(res, 400, 'Enter a valid mobile number.')
+    const sareePhotos = body.sareePhotos
+    if (!Array.isArray(sareePhotos) || sareePhotos.length < 1 || sareePhotos.length > 8 || !sareePhotos.every(validBlobUrl)) {
+      return jsonError(res, 400, 'Add between 1 and 8 valid saree photos.')
+    }
+    if (!validBlobUrl(body.paymentScreenshot)) return jsonError(res, 400, 'Upload a valid payment confirmation screenshot.')
+    const imageUrls = [...sareePhotos, body.paymentScreenshot]
+    if (!process.env.BLOB_READ_WRITE_TOKEN) return jsonError(res, 503, 'Image storage is not configured yet.')
+    try {
+      const uploadedImages = await Promise.all(imageUrls.map(url => head(url)))
+      if (uploadedImages.some(image => !image.pathname.startsWith('orders/'))) {
+        return jsonError(res, 400, 'The uploaded images are invalid.')
+      }
+    } catch {
+      return jsonError(res, 400, 'One or more uploaded images could not be verified.')
+    }
+    const sql = neon(process.env.DATABASE_URL)
+    const [order] = await sql`
+      INSERT INTO orders (receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot)
+      VALUES (${name.trim()}, ${city.trim()}, ${pin.trim()}, ${address.trim()}, ${mobile.trim()}, ${state.trim()}, ${JSON.stringify(sareePhotos)}, ${body.paymentScreenshot})
+      RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, created_at
+    `
+    return res.status(201).json({ order })
+  }
+  if (req.method === 'GET') {
+    const adminPassword = process.env.ADMIN_PASSWORD
+    if (!adminPassword) return jsonError(res, 503, 'Admin is not configured yet.')
+    const authorization = req.headers.authorization
+    const suppliedPassword = authorization?.startsWith('Bearer ') ? authorization.slice(7) : ''
+    const supplied = Buffer.from(suppliedPassword)
+    const expected = Buffer.from(adminPassword)
+    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+      return jsonError(res, 401, 'Incorrect admin password.')
+    }
+    const sql = neon(process.env.DATABASE_URL)
+    const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, created_at FROM orders ORDER BY created_at DESC`
+    return res.status(200).json({ orders })
+  }
+  res.setHeader('Allow', 'GET, POST')
+  return jsonError(res, 405, 'Method not allowed.')
+}

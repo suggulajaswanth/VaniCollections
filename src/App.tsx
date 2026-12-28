@@ -1,0 +1,180 @@
+import { useCallback, useRef, useState, type FormEvent } from 'react'
+import { upload } from '@vercel/blob/client'
+import './App.css'
+
+type Order = {
+  id: number
+  receiver_name: string
+  receiver_city: string
+  receiver_pin: string
+  receiver_address: string
+  receiver_mobile: string
+  receiver_state: string
+  saree_photos: string[]
+  payment_screenshot: string
+  created_at: string
+}
+
+type FormFields = Omit<Order, 'id' | 'saree_photos' | 'payment_screenshot' | 'created_at'>
+
+const initialFields: FormFields = {
+  receiver_city: '',
+  receiver_pin: '',
+  receiver_name: '',
+  receiver_address: '',
+  receiver_mobile: '',
+  receiver_state: '',
+}
+
+function Icon({ name, size = 20 }: { name: string; size?: number }) {
+  const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true as const }
+  if (name === 'arrow') return <svg {...common}><path d="M5 12h14M12 5l7 7-7 7" /></svg>
+  if (name === 'upload') return <svg {...common}><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" /></svg>
+  if (name === 'image') return <svg {...common}><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+  if (name === 'check') return <svg {...common}><path d="m5 12 4 4L19 6"/></svg>
+  if (name === 'lock') return <svg {...common}><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+  if (name === 'spark') return <svg {...common}><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/><path d="m19 14 1.1 2.9L23 18l-2.9 1.1L19 22l-1.1-2.9L15 18l2.9-1.1L19 14Z"/></svg>
+  return <svg {...common}><path d="M3 10h18M5 10V6l7-3 7 3v4M5 10v10h14V10M9 20v-6h6v6"/></svg>
+}
+
+function App() {
+  const [view, setView] = useState<'customer' | 'admin'>('customer')
+  const [fields, setFields] = useState(initialFields)
+  const [sarees, setSarees] = useState<File[]>([])
+  const [payment, setPayment] = useState<File | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [orders, setOrders] = useState<Order[]>([])
+  const [adminKey, setAdminKey] = useState('')
+  const [authenticated, setAuthenticated] = useState(false)
+  const [adminError, setAdminError] = useState('')
+  const [query, setQuery] = useState('')
+  const sareeInput = useRef<HTMLInputElement>(null)
+  const paymentInput = useRef<HTMLInputElement>(null)
+
+  const loadOrders = useCallback(async (key: string) => {
+    const response = await fetch('/api/orders', { headers: { Authorization: `Bearer ${key}` } })
+    const data = await response.json() as { orders?: Order[]; error?: string }
+    if (!response.ok) throw new Error(data.error || 'Could not load orders')
+    setOrders(data.orders || [])
+  }, [])
+
+
+  const handleFiles = (files: FileList | null, type: 'saree' | 'payment') => {
+    if (!files) return
+    const selected = Array.from(files)
+    const allowed = selected.filter(file => file.type.startsWith('image/'))
+    if (allowed.length !== selected.length) setMessage('Please choose image files only.')
+    if (type === 'saree') setSarees(current => [...current, ...allowed].slice(0, 8))
+    else if (allowed[0]) setPayment(allowed[0])
+  }
+
+  const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setMessage('')
+    if (sarees.length === 0) { setMessage('Please add at least one saree photo.'); return }
+    if (!payment) { setMessage('Please upload your payment confirmation screenshot.'); return }
+    setBusy(true)
+    try {
+      const uploadImage = async (file: File) => {
+        const result = await upload(`orders/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`, file, {
+          access: 'public', handleUploadUrl: '/api/upload',
+          clientPayload: JSON.stringify({ contentType: file.type }),
+        })
+        return result.url
+      }
+      const [sareePhotos, paymentScreenshot] = await Promise.all([
+        Promise.all(sarees.map(uploadImage)), uploadImage(payment),
+      ])
+      const response = await fetch('/api/orders', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fields, sareePhotos, paymentScreenshot }),
+      })
+      const data = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(data.error || 'Could not submit your order')
+      setFields(initialFields)
+      setSarees([])
+      setPayment(null)
+      if (sareeInput.current) sareeInput.current.value = ''
+      if (paymentInput.current) paymentInput.current.value = ''
+      setMessage('Your order details have been sent. Thank you!')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
+    } finally { setBusy(false) }
+  }
+
+  const adminLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setAdminError('')
+    try { await loadOrders(adminKey); setAuthenticated(true); setAdminError('') }
+    catch (error) { setAdminError(error instanceof Error ? error.message : 'Unable to sign in') }
+  }
+
+  const filteredOrders = orders.filter(order =>
+    `${order.receiver_name} ${order.receiver_city} ${order.receiver_mobile} ${order.receiver_state}`.toLowerCase().includes(query.toLowerCase()),
+  )
+
+  return (
+    <div className="site-shell">
+      <header className="topbar">
+        <a className="brand" href="#top" onClick={() => setView('customer')} aria-label="Vani Collections home">
+          <span className="brand-mark"><Icon name="spark" size={21} /></span>
+          <span><strong>VANI</strong><small>COLLECTIONS</small></span>
+        </a>
+        <div className="topbar-note"><span className="status-dot" /> A little tradition, a lot of love</div>
+        <button className="admin-link" onClick={() => { setView(view === 'admin' ? 'customer' : 'admin'); setMessage('') }}>
+          {view === 'admin' ? 'Customer form' : <><Icon name="lock" size={15} /> Admin</>}
+        </button>
+      </header>
+
+      {view === 'customer' ? <>
+        <main id="top">
+          <section className="hero">
+            <div className="hero-copy">
+              <div className="eyebrow"><span /> MADE FOR YOUR MOMENTS</div>
+              <h1>Tradition,<br />wrapped <em>with love.</em></h1>
+              <p className="hero-description">Your beautiful sarees are almost on their way. Share your delivery details and order photos below.</p>
+              <div className="hero-promise"><span><Icon name="check" size={15} /></span> Carefully packed. Sent with love.</div>
+            </div>
+            <div className="hero-art" role="img" aria-label="Illustration of a woman wearing a traditional saree">
+              <div className="art-sun" /><div className="art-orbit" /><div className="art-flower flower-one">✳</div><div className="art-flower flower-two">✳</div>
+              <div className="art-caption"><span>THE</span><strong>VANI<br />EDIT</strong><i>EST. WITH LOVE</i></div>
+              <div className="sari-figure"><div className="sari-hair"/><div className="sari-face"/><div className="sari-neck"/><div className="sari-body"/><div className="sari-drape"/><div className="sari-arm"/><div className="sari-earring"/></div>
+              <span className="art-label">HANDPICKED, ALWAYS</span>
+            </div>
+            <div className="hero-index">01 <span /> 02</div>
+          </section>
+
+          <section className="form-section" id="order-form">
+            <div className="form-intro"><div className="eyebrow"><span /> YOUR ORDER, YOUR WAY</div><h2>Let’s get it <em>to you.</em></h2><p>Just a few details and we’ll take it from here.</p></div>
+            <form className="order-form" onSubmit={submitOrder}>
+              <div className="form-heading"><span className="step-number">01</span><div><h3>Delivery details</h3><p>Where should we send your Vani parcel?</p></div></div>
+              <div className="field-grid">
+                <label className="field field-wide"><span>Receiver’s full name <b>*</b></span><input required autoComplete="name" placeholder="Name as it appears on the door" value={fields.receiver_name} onChange={e => setFields({...fields, receiver_name:e.target.value})}/></label>
+                <label className="field"><span>Mobile number <b>*</b></span><input required type="tel" inputMode="numeric" pattern="[0-9+() -]{8,16}" autoComplete="tel" placeholder="10-digit mobile number" value={fields.receiver_mobile} onChange={e => setFields({...fields, receiver_mobile:e.target.value})}/></label>
+                <label className="field"><span>PIN code <b>*</b></span><input required inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="postal-code" placeholder="6-digit PIN code" value={fields.receiver_pin} onChange={e => setFields({...fields, receiver_pin:e.target.value})}/></label>
+                <label className="field field-wide"><span>Full delivery address <b>*</b></span><textarea required rows={3} autoComplete="street-address" placeholder="House / flat, street, area, landmark" value={fields.receiver_address} onChange={e => setFields({...fields, receiver_address:e.target.value})}/></label>
+                <label className="field"><span>City <b>*</b></span><input required autoComplete="address-level2" placeholder="Your city" value={fields.receiver_city} onChange={e => setFields({...fields, receiver_city:e.target.value})}/></label>
+                <label className="field"><span>State <b>*</b></span><input required autoComplete="address-level1" placeholder="Your state" value={fields.receiver_state} onChange={e => setFields({...fields, receiver_state:e.target.value})}/></label>
+              </div>
+
+              <div className="form-heading media-heading"><span className="step-number">02</span><div><h3>Order & payment photos</h3><p>Help us match your order and confirm payment.</p></div></div>
+              <div className="upload-grid">
+                <div className="upload-block"><div className="upload-title"><span>Saree photos <b>*</b></span><small>UP TO 8 PHOTOS</small></div><button className="upload-zone" type="button" onClick={() => sareeInput.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => {e.preventDefault();handleFiles(e.dataTransfer.files,'saree')}}><span className="upload-icon"><Icon name="image" size={21}/></span><strong>Choose saree photos</strong><span>or drag and drop here</span><small>JPG, PNG · up to 4 MB each</small></button><input ref={sareeInput} className="visually-hidden" type="file" accept="image/*" multiple onChange={e => handleFiles(e.target.files,'saree')}/>{sarees.length > 0 && <div className="file-list">{sarees.map((file,index)=><div className="file-chip" key={`${file.name}-${index}`}><Icon name="check" size={14}/><span>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} onClick={()=>setSarees(sarees.filter((_,i)=>i!==index))}>×</button></div>)}</div>}</div>
+                <div className="upload-block"><div className="upload-title"><span>Payment confirmation <b>*</b></span><small>SCREENSHOT</small></div><button className={`upload-zone payment-zone ${payment ? 'has-file' : ''}`} type="button" onClick={() => paymentInput.current?.click()}><span className="upload-icon"><Icon name={payment ? 'check' : 'upload'} size={21}/></span><strong>{payment ? payment.name : 'Upload payment screenshot'}</strong><span>{payment ? 'Tap to choose a different file' : 'Your successful payment screen'}</span><small>JPG, PNG · up to 4 MB</small></button><input ref={paymentInput} className="visually-hidden" type="file" accept="image/*" onChange={e => handleFiles(e.target.files,'payment')}/></div>
+              </div>
+              {message && <div className={`form-message ${message.startsWith('Your order') ? 'success' : 'error'}`} role="status">{message}</div>}
+              <div className="submit-row"><button className="submit-button" type="submit" disabled={busy}>{busy ? 'Sending your details…' : <>Send my order details <Icon name="arrow" size={17}/></>}</button><span><Icon name="lock" size={14}/> Your details are only shared with our team.</span></div>
+            </form>
+          </section>
+        </main>
+        <footer className="site-footer"><a className="brand footer-brand" href="#top"><span className="brand-mark"><Icon name="spark" size={18}/></span><span><strong>VANI</strong><small>COLLECTIONS</small></span></a><span>Made with love, for the moments you’ll remember.</span><span>© Vani Collections</span></footer>
+      </> : <main className="admin-main" id="top"><div className="admin-header"><div><div className="eyebrow"><span/> ORDER MANAGEMENT</div><h1>Your orders,<br/><em>all in one place.</em></h1></div><span className="order-count">{orders.length} TOTAL ORDERS</span></div>
+        {!authenticated ? <form className="admin-login" onSubmit={adminLogin}><span className="login-icon"><Icon name="lock" size={22}/></span><h2>Welcome back.</h2><p>Enter your admin password to view submitted orders.</p><label className="field"><span>Admin password</span><input autoFocus required type="password" placeholder="Enter your password" value={adminKey} onChange={e=>setAdminKey(e.target.value)}/></label>{adminError&&<div className="form-message error">{adminError}</div>}<button className="submit-button" type="submit">Open dashboard <Icon name="arrow" size={17}/></button></form> : <section className="dashboard"><div className="dashboard-toolbar"><div><h2>Submitted orders</h2><p>Every customer submission, in order.</p></div><div className="toolbar-actions"><input aria-label="Search orders" placeholder="Search name, city…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="refresh-button" onClick={()=>loadOrders(adminKey).catch((error:Error)=>setAdminError(error.message))}>Refresh</button></div></div>{adminError&&<div className="form-message error">{adminError}</div>}{filteredOrders.length===0?<div className="empty-state"><span className="login-icon"><Icon name="image" size={22}/></span><h3>{orders.length===0?'No orders just yet.':'No matching orders.'}</h3><p>{orders.length===0?'New customer submissions will show up here.':'Try a different name, city or mobile number.'}</p></div>:<div className="orders-grid">{filteredOrders.map(order=><article className="order-card" key={order.id}><div className="order-card-head"><div><span className="order-id">ORDER #{String(order.id).padStart(4,'0')}</span><h3>{order.receiver_name}</h3></div><time>{new Date(order.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time></div><div className="order-details"><p><strong>Phone</strong><a href={`tel:${order.receiver_mobile}`}>{order.receiver_mobile}</a></p><p><strong>Address</strong><span>{order.receiver_address}, {order.receiver_city}, {order.receiver_state} {order.receiver_pin}</span></p></div><div className="order-images"><div><strong>Saree photos <span>{order.saree_photos.length}</span></strong><div className="thumbnail-row">{order.saree_photos.map((url,index)=><a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open saree photo ${index+1}`}><img src={url} alt={`Saree ${index+1}`}/></a>)}</div></div><a className="payment-link" href={order.payment_screenshot} target="_blank" rel="noreferrer"><Icon name="image" size={16}/> View payment screenshot <Icon name="arrow" size={14}/></a></div></article>)}</div>}</section>}
+      </main>}
+    </div>
+  )
+}
+
+export default App
