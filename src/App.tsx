@@ -335,6 +335,7 @@ function App() {
               <h1>Tradition,<br />wrapped <em>with love.</em></h1>
               <p className="hero-description">Your beautiful sarees are almost on their way. Share your delivery details and order photos below.</p>
               <div className="hero-promise"><span><Icon name="check" size={15} /></span> Carefully packed. Sent with love.</div>
+              <img className="customer-brand-image" src="/image.png" alt="Vani Collections" />
             </div>
             <div className="hero-art" role="img" aria-label="Illustration of a woman wearing a traditional saree">
               <div className="art-sun" /><div className="art-orbit" /><div className="art-flower flower-one">✳</div><div className="art-flower flower-two">✳</div>
