@@ -33,6 +33,7 @@
 .confirm-backdrop{position:fixed;inset:0;z-index:1100;display:grid;place-items:center;padding:20px;background:#211a15a8;backdrop-filter:blur(4px);animation:confirm-fade-in .18s ease-out}
 .confirm-modal{width:min(100%,440px);padding:32px;background:#fffdfa;border:1px solid #eee4d8;border-radius:12px;box-shadow:0 24px 80px #160e0960;text-align:center;animation:confirm-rise-in .22s ease-out}
 .confirm-icon{display:grid;place-items:center;width:48px;height:48px;margin:0 auto 18px;border:1px solid #edc9c2;border-radius:50%;background:#fcf0ee;color:#a9443a;font-size:25px;font-weight:700}
+.confirm-icon-approve{border-color:#b8d7c1;background:#edf6ef;color:#287344}
 .confirm-modal h2{margin:0;color:#392d25;font-family:var(--serif);font-size:25px;font-weight:500}
 .confirm-modal p{margin:12px 0 26px;color:#756b61;font-size:14px;line-height:1.65}
 .confirm-modal p strong{color:#453a30}
@@ -43,6 +44,8 @@
 .confirm-reject{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:1px solid #a9443a;background:#a9443a;color:white}
 .confirm-reject:hover:not(:disabled){background:#8d352d;transform:translateY(-1px);box-shadow:0 5px 12px #a9443a30}
 .confirm-reject:disabled{opacity:.7;cursor:wait}
+.confirm-approve{border-color:#287344;background:#287344}
+.confirm-approve:hover:not(:disabled){background:#205c37;box-shadow:0 5px 12px #28734430}
 @keyframes confirm-fade-in{from{opacity:0}to{opacity:1}}
 @keyframes confirm-rise-in{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(max-width:620px){.confirm-modal{padding:26px 20px}.confirm-modal h2{font-size:22px}.confirm-actions{flex-direction:column-reverse}.confirm-actions button{width:100%}}
