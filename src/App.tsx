@@ -100,16 +100,16 @@ async function downloadBulkWorkbook(orders: Order[], selectedDay: string) {
       }
       sheetData.appendChild(row)
     }
-    const addressLines = order.receiver_address.split(/[\\n,]+/).map(line => line.trim()).filter(Boolean)
+
     setCell(row, 'SERIAL NUMBER', rowNumber, index + 1)
     setCell(row, 'BARCODE NO', rowNumber, order.tracking_id!.trim())
     setCell(row, 'PHYSICAL WEIGHT', rowNumber, order.package_weight!)
     setCell(row, 'RECEIVER CITY', rowNumber, order.receiver_city)
     setCell(row, 'RECEIVER PINCODE', rowNumber, order.receiver_pin)
     setCell(row, 'RECEIVER NAME', rowNumber, order.receiver_name)
-    setCell(row, 'RECEIVER ADD LINE 1', rowNumber, addressLines[0] ?? order.receiver_address)
-    setCell(row, 'RECEIVER ADD LINE 2', rowNumber, addressLines[1] ?? '')
-    setCell(row, 'RECEIVER ADD LINE 3', rowNumber, addressLines.slice(2).join(', '))
+    setCell(row, 'RECEIVER ADD LINE 1', rowNumber, order.receiver_address)
+    setCell(row, 'RECEIVER ADD LINE 2', rowNumber, '')
+    setCell(row, 'RECEIVER ADD LINE 3', rowNumber, '')
     setCell(row, 'RECEIVER MOBILE NO', rowNumber, order.receiver_mobile)
     setCell(row, 'SENDER NAME', rowNumber, 'Vani Collections')
     setCell(row, 'SENDER COMPANY NAME', rowNumber, 'Vani collections')
