@@ -91,10 +91,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       const [order] = await sql`
         UPDATE orders SET tracking_id = ${trackingId}, package_weight = ${body.packageWeight}
-        WHERE id = ${Number(body.id)}
+        WHERE id = ${Number(body.id)} AND status = 'approved'
         RETURNING id, tracking_id, package_weight
       `
-      if (!order) return jsonError(res, 404, 'Order not found.')
+      if (!order) return jsonError(res, 409, 'Approve the order before saving tracking and package weight.')
       return res.status(200).json({ order })
     }
     const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, tracking_id, package_weight, created_at FROM orders ORDER BY created_at DESC`
