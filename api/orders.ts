@@ -66,18 +66,38 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
     const sql = neon(process.env.DATABASE_URL)
     if (req.method === 'PATCH') {
-      const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as { id?: unknown; status?: unknown }
+      const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as {
+        id?: unknown
+        status?: unknown
+        trackingId?: unknown
+        packageWeight?: unknown
+      }
       if (!body || !Number.isSafeInteger(Number(body.id)) || Number(body.id) < 1) return jsonError(res, 400, 'A valid order ID is required.')
-      if (body.status !== 'approved' && body.status !== 'rejected') return jsonError(res, 400, 'Status must be approved or rejected.')
+      if (body.status !== undefined) {
+        if (body.status !== 'approved' && body.status !== 'rejected') return jsonError(res, 400, 'Status must be approved or rejected.')
+        const [order] = await sql`
+          UPDATE orders SET status = ${body.status}
+          WHERE id = ${Number(body.id)}
+          RETURNING id, status
+        `
+        if (!order) return jsonError(res, 404, 'Order not found.')
+        return res.status(200).json({ order })
+      }
+      if (typeof body.trackingId !== 'string' || body.trackingId.length > 100) return jsonError(res, 400, 'Tracking ID is required and must be at most 100 characters.')
+      const trackingId = body.trackingId.trim()
+      if (!trackingId) return jsonError(res, 400, 'Tracking ID is required.')
+      if (typeof body.packageWeight !== 'number' || !Number.isFinite(body.packageWeight) || body.packageWeight <= 0 || body.packageWeight > 100000) {
+        return jsonError(res, 400, 'Package weight must be a positive number in grams.')
+      }
       const [order] = await sql`
-        UPDATE orders SET status = ${body.status}
+        UPDATE orders SET tracking_id = ${trackingId}, package_weight = ${body.packageWeight}
         WHERE id = ${Number(body.id)}
-        RETURNING id, status
+        RETURNING id, tracking_id, package_weight
       `
       if (!order) return jsonError(res, 404, 'Order not found.')
       return res.status(200).json({ order })
     }
-    const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at FROM orders ORDER BY created_at DESC`
+    const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, tracking_id, package_weight, created_at FROM orders ORDER BY created_at DESC`
     return res.status(200).json({ orders })
   }
   res.setHeader('Allow', 'GET, POST, PATCH')

@@ -9,11 +9,18 @@ CREATE TABLE IF NOT EXISTS orders (
   saree_photos JSONB NOT NULL CHECK (jsonb_typeof(saree_photos) = 'array'),
   payment_screenshot TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  tracking_id TEXT,
+  package_weight NUMERIC(10, 2) CHECK (package_weight IS NULL OR package_weight > 0),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE orders
   ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'
   CHECK (status IN ('pending', 'approved', 'rejected'));
+
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS tracking_id TEXT,
+  ADD COLUMN IF NOT EXISTS package_weight NUMERIC(10, 2)
+  CHECK (package_weight IS NULL OR package_weight > 0);
 
 CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at DESC);
