@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type FormEvent } from 'react'
 import { upload } from '@vercel/blob/client'
+import { unzipSync, zipSync } from 'fflate'
 import './App.css'
 
 type Order = {
@@ -19,6 +20,113 @@ type Order = {
 }
 
 type FormFields = Omit<Order, 'id' | 'saree_photos' | 'payment_screenshot' | 'status' | 'tracking_id' | 'package_weight' | 'created_at'>
+
+async function downloadBulkWorkbook(orders: Order[], selectedDay: string) {
+  const exportableOrders = orders.filter(order => order.status === 'approved' && order.tracking_id?.trim() && order.package_weight && order.package_weight > 0)
+  if (exportableOrders.length === 0) throw new Error('No approved orders have both tracking ID and package weight.')
+
+  const response = await fetch('/VANI%20BULK%20FILE%2019.12.26.xlsx')
+  if (!response.ok) throw new Error('Could not load the bulk Excel template.')
+  const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
+  const sheetPath = 'xl/worksheets/sheet1.xml'
+  const sharedStringsPath = 'xl/sharedStrings.xml'
+  if (!files[sheetPath] || !files[sharedStringsPath]) throw new Error('The bulk Excel template is missing its worksheet or column headers.')
+
+  const parser = new DOMParser()
+  const serializer = new XMLSerializer()
+  const mainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const sheetDoc = parser.parseFromString(new TextDecoder().decode(files[sheetPath]), 'application/xml')
+  const stringsDoc = parser.parseFromString(new TextDecoder().decode(files[sharedStringsPath]), 'application/xml')
+  if (sheetDoc.querySelector('parsererror') || stringsDoc.querySelector('parsererror')) throw new Error('Could not read the bulk Excel template.')
+  const sharedStrings = Array.from(stringsDoc.getElementsByTagNameNS(mainNs, 'si'), item =>
+    Array.from(item.getElementsByTagNameNS(mainNs, 't'), text => text.textContent ?? '').join(''),
+  )
+  const sheetData = sheetDoc.getElementsByTagNameNS(mainNs, 'sheetData')[0]
+  if (!sheetData) throw new Error('The Excel template has no worksheet data.')
+  const rows = Array.from(sheetData.getElementsByTagNameNS(mainNs, 'row'))
+  const headerCells = Array.from(rows[0]?.getElementsByTagNameNS(mainNs, 'c') ?? [])
+  const columns = new Map<string, string>()
+  for (const cell of headerCells) {
+    const value = cell.getElementsByTagNameNS(mainNs, 'v')[0]?.textContent ?? ''
+    const header = cell.getAttribute('t') === 's' ? sharedStrings[Number(value)] : value
+    if (header) columns.set(header.trim().toUpperCase(), cell.getAttribute('r')?.replace(/[0-9]/g, '') ?? '')
+  }
+  const requiredHeaders = ['SERIAL NUMBER', 'BARCODE NO', 'PHYSICAL WEIGHT', 'RECEIVER CITY', 'RECEIVER PINCODE', 'RECEIVER NAME', 'RECEIVER ADD LINE 1', 'RECEIVER ADD LINE 2', 'RECEIVER ADD LINE 3', 'RECEIVER MOBILE NO', 'SENDER NAME', 'SENDER COMPANY NAME', 'RECEIVER STATE/UT']
+  const missingHeaders = requiredHeaders.filter(header => !columns.has(header))
+  if (missingHeaders.length) throw new Error(`Template is missing columns: ${missingHeaders.join(', ')}`)
+
+  const findOrCreateCell = (row: Element, reference: string) => {
+    const existing = Array.from(row.getElementsByTagNameNS(mainNs, 'c')).find(cell => cell.getAttribute('r') === reference)
+    if (existing) return existing
+    const cell = sheetDoc.createElementNS(mainNs, 'c')
+    cell.setAttribute('r', reference)
+    const targetColumn = reference.replace(/[0-9]/g, '')
+    const nextCell = Array.from(row.getElementsByTagNameNS(mainNs, 'c')).find(candidate => {
+      const candidateColumn = candidate.getAttribute('r')?.replace(/[0-9]/g, '') ?? ''
+      return candidateColumn.localeCompare(targetColumn, undefined, { numeric: true }) > 0
+    })
+    row.insertBefore(cell, nextCell ?? null)
+    return cell
+  }
+  const setCell = (row: Element, header: string, rowNumber: number, value: string | number) => {
+    const cell = findOrCreateCell(row, `${columns.get(header)!}${rowNumber}`)
+    while (cell.firstChild) cell.removeChild(cell.firstChild)
+    if (typeof value === 'number') {
+      cell.removeAttribute('t')
+      const numericValue = sheetDoc.createElementNS(mainNs, 'v')
+      numericValue.textContent = String(value)
+      cell.appendChild(numericValue)
+    } else {
+      cell.setAttribute('t', 'inlineStr')
+      const inline = sheetDoc.createElementNS(mainNs, 'is')
+      const text = sheetDoc.createElementNS(mainNs, 't')
+      if (value !== value.trim()) text.setAttribute('xml:space', 'preserve')
+      text.textContent = value
+      inline.appendChild(text)
+      cell.appendChild(inline)
+    }
+  }
+  const templateRow = rows[1]
+  if (!templateRow) throw new Error('The Excel template has no order-entry row.')
+  exportableOrders.forEach((order, index) => {
+    const rowNumber = index + 2
+    let row = rows[index + 1]
+    if (!row) {
+      row = templateRow.cloneNode(true) as Element
+      row.setAttribute('r', String(rowNumber))
+      for (const cell of Array.from(row.getElementsByTagNameNS(mainNs, 'c'))) {
+        const column = cell.getAttribute('r')?.replace(/[0-9]/g, '') ?? ''
+        cell.setAttribute('r', `${column}${rowNumber}`)
+      }
+      sheetData.appendChild(row)
+    }
+    const addressLines = order.receiver_address.split(/[\\n,]+/).map(line => line.trim()).filter(Boolean)
+    setCell(row, 'SERIAL NUMBER', rowNumber, index + 1)
+    setCell(row, 'BARCODE NO', rowNumber, order.tracking_id!.trim())
+    setCell(row, 'PHYSICAL WEIGHT', rowNumber, order.package_weight!)
+    setCell(row, 'RECEIVER CITY', rowNumber, order.receiver_city)
+    setCell(row, 'RECEIVER PINCODE', rowNumber, order.receiver_pin)
+    setCell(row, 'RECEIVER NAME', rowNumber, order.receiver_name)
+    setCell(row, 'RECEIVER ADD LINE 1', rowNumber, addressLines[0] ?? order.receiver_address)
+    setCell(row, 'RECEIVER ADD LINE 2', rowNumber, addressLines[1] ?? '')
+    setCell(row, 'RECEIVER ADD LINE 3', rowNumber, addressLines.slice(2).join(', '))
+    setCell(row, 'RECEIVER MOBILE NO', rowNumber, order.receiver_mobile)
+    setCell(row, 'SENDER NAME', rowNumber, 'Vani Collections')
+    setCell(row, 'SENDER COMPANY NAME', rowNumber, 'Vani collections')
+    setCell(row, 'RECEIVER STATE/UT', rowNumber, order.receiver_state)
+  })
+
+  const dimension = sheetDoc.getElementsByTagNameNS(mainNs, 'dimension')[0]
+  if (dimension) dimension.setAttribute('ref', `A1:AV${Math.max(rows.length, exportableOrders.length + 1)}`)
+  files[sheetPath] = new TextEncoder().encode(serializer.serializeToString(sheetDoc))
+  const blob = new Blob([zipSync(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `vani-bulk-orders-${selectedDay || 'all-days'}.xlsx`
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
 const initialFields: FormFields = {
   receiver_city: '',
@@ -240,7 +348,7 @@ function App() {
         </main>
         <footer className="site-footer"><a className="brand footer-brand" href="#top"><span className="brand-mark"><Icon name="spark" size={18}/></span><span><strong>VANI</strong><small>COLLECTIONS</small></span></a><span>Made with love, for the moments you’ll remember.</span><span>© Vani Collections</span></footer>
       </> : <main className="admin-main" id="top"><div className="admin-header"><div><div className="eyebrow"><span/> ORDER MANAGEMENT</div><h1>Your orders,<br/><em>all in one place.</em></h1></div><span className="order-count">{orders.length} TOTAL ORDERS</span></div>
-        {!authenticated ? <form className="admin-login" onSubmit={adminLogin}><span className="login-icon"><Icon name="lock" size={22}/></span><h2>Welcome back.</h2><p>Enter your admin password to view submitted orders.</p><label className="field"><span>Admin password</span><input autoFocus required type="password" placeholder="Enter your password" value={adminKey} onChange={e=>setAdminKey(e.target.value)}/></label>{adminError&&<div className="form-message error">{adminError}</div>}<button className="submit-button" type="submit">Open dashboard <Icon name="arrow" size={17}/></button></form> : <section className="dashboard"><div className="dashboard-toolbar"><div><h2>Submitted orders</h2><p>Review payment screenshots, decide order status, and print approved labels.</p></div><div className="toolbar-actions"><label className="day-filter">Order day<input aria-label="Filter orders by day" type="date" value={selectedDay} onChange={e=>setSelectedDay(e.target.value)}/></label><input aria-label="Search orders" placeholder="Search name, city…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="refresh-button" onClick={()=>loadOrders(adminKey).catch((error:Error)=>setAdminError(error.message))}>Refresh</button></div></div><div className="approval-toolbar"><span>{filteredOrders.length} orders · {approvedOrders.length} approved for labels</span><button className="refresh-button" disabled={approvedOrders.length===0} onClick={()=>window.print()}>Print approved labels</button></div>{adminError&&<div className="form-message error">{adminError}</div>}{filteredOrders.length===0?<div className="empty-state"><span className="login-icon"><Icon name="image" size={22}/></span><h3>{orders.length===0?'No orders just yet.':'No matching orders.'}</h3><p>{orders.length===0?'New customer submissions will show up here.':'Try a different name, city or mobile number.'}</p></div>:<div className="orders-grid">{filteredOrders.map(order=><article className="order-card" key={order.id}><div className="order-card-head"><div><span className="order-id">ORDER #{String(order.id).padStart(4,'0')}</span><h3>{order.receiver_name}</h3></div><time>{new Date(order.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time></div><div className="order-details"><p><strong>Phone</strong><a href={`tel:${order.receiver_mobile}`}>{order.receiver_mobile}</a></p><p><strong>Address</strong><span>{order.receiver_address}, {order.receiver_city}, {order.receiver_state} {order.receiver_pin}</span></p></div><div className="order-status-row"><span className={`status-badge status-${order.status}`}>{order.status}</span><div><button className="decision-button approve-button" disabled={updatingOrder===order.id||order.status==='approved'} onClick={()=>updateOrderStatus(order.id,'approved')}>{updatingOrder===order.id?'Saving…':'Approve'}</button><button className="decision-button reject-button" disabled={updatingOrder===order.id||order.status==='rejected'} onClick={()=>updateOrderStatus(order.id,'rejected')}>{updatingOrder===order.id?'Saving…':'Reject'}</button></div></div>{order.status==='approved'&&(editingPackageId===order.id||!order.tracking_id||!order.package_weight)?<div className="package-details"><label className="package-field"><span>Tracking ID</span><input maxLength={100} placeholder="Enter courier tracking ID" value={order.tracking_id ?? ''} onChange={event=>setOrders(current=>current.map(item=>item.id===order.id?{...item,tracking_id:event.target.value}:item))}/></label><label className="package-field"><span>Package weight (g)</span><input type="number" min="1" max="100000" step="1" placeholder="Weight in grams" value={order.package_weight ?? ''} onChange={event=>setOrders(current=>current.map(item=>item.id===order.id?{...item,package_weight:event.target.value===''?null:Number(event.target.value)}:item))}/></label><button className="refresh-button save-package-button" disabled={updatingOrder===order.id} onClick={()=>savePackageDetails(order)}>{updatingOrder===order.id?'Saving…':'Save package details'}</button></div>:order.status==='approved'?<div className="package-summary"><div><span>Tracking ID</span><strong>{order.tracking_id}</strong></div><div><span>Package weight</span><strong>{Number(order.package_weight).toLocaleString('en-IN')} g</strong></div><button className="edit-package-button" aria-label={`Edit tracking and package weight for order ${order.id}`} title="Edit package details" onClick={()=>setEditingPackageId(order.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 4 4 4M3 21l4.5-1 11-11a2.12 2.12 0 0 0-3-3l-11 11L3 21Z"/></svg></button></div>:null}<div className="order-images"><div><strong>Saree photos <span>{order.saree_photos.length}</span></strong><div className="thumbnail-row">{order.saree_photos.map((url,index)=><a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open saree photo ${index+1}`}><img src={url} alt={`Saree ${index+1}`}/></a>)}</div></div><a className="payment-link" href={order.payment_screenshot} target="_blank" rel="noreferrer"><Icon name="image" size={16}/> View payment screenshot <Icon name="arrow" size={14}/></a></div></article>)}</div>}<div className="print-sheet" aria-hidden="true">{Array.from({length: Math.ceil(approvedOrders.length / 4)}, (_, pageIndex) => <div className="print-page" key={pageIndex}>{approvedOrders.slice(pageIndex * 4, pageIndex * 4 + 4).map(order => <article className="address-label" key={order.id}><div className="label-recipient"><strong>To,</strong><p>Name: {order.receiver_name}</p><p>Address: {order.receiver_address}, {order.receiver_city}, {order.receiver_state}</p><p>Pincode: {order.receiver_pin}</p><p>PhoneNumber: {order.receiver_mobile}</p></div><div className="label-footer"><strong className="footer-id">C.ID-1596685081</strong><strong className="footer-brand-name">VANI COLLECTIONS</strong><p>H.No.:2-1-482/6/5, Sri Chaitanya<br/>School Backside, 2nd Line,<br/>Guttamallaram, Manuguru-507 117</p><p>Cell : 9494730968 (WhatsApp)</p></div></article>)}</div>)}</div></section>}
+        {!authenticated ? <form className="admin-login" onSubmit={adminLogin}><span className="login-icon"><Icon name="lock" size={22}/></span><h2>Welcome back.</h2><p>Enter your admin password to view submitted orders.</p><label className="field"><span>Admin password</span><input autoFocus required type="password" placeholder="Enter your password" value={adminKey} onChange={e=>setAdminKey(e.target.value)}/></label>{adminError&&<div className="form-message error">{adminError}</div>}<button className="submit-button" type="submit">Open dashboard <Icon name="arrow" size={17}/></button></form> : <section className="dashboard"><div className="dashboard-toolbar"><div><h2>Submitted orders</h2><p>Review payment screenshots, decide order status, and print approved labels.</p></div><div className="toolbar-actions"><label className="day-filter">Order day<input aria-label="Filter orders by day" type="date" value={selectedDay} onChange={e=>setSelectedDay(e.target.value)}/></label><input aria-label="Search orders" placeholder="Search name, city…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="refresh-button" onClick={()=>loadOrders(adminKey).catch((error:Error)=>setAdminError(error.message))}>Refresh</button></div></div><div className="approval-toolbar"><span>{filteredOrders.length} orders · {approvedOrders.length} approved for labels · {approvedOrders.filter(order=>!order.tracking_id||!order.package_weight).length} missing shipping details</span><div className="approval-actions"><button className="refresh-button" disabled={approvedOrders.length===0} onClick={()=>window.print()}>Print approved labels</button><button className="refresh-button" disabled={approvedOrders.filter(order=>order.tracking_id&&order.package_weight).length===0} onClick={()=>void downloadBulkWorkbook(approvedOrders,selectedDay).catch(error=>setAdminError(error instanceof Error?error.message:'Could not generate bulk Excel.'))}>Download bulk Excel</button></div></div>{adminError&&<div className="form-message error">{adminError}</div>}{filteredOrders.length===0?<div className="empty-state"><span className="login-icon"><Icon name="image" size={22}/></span><h3>{orders.length===0?'No orders just yet.':'No matching orders.'}</h3><p>{orders.length===0?'New customer submissions will show up here.':'Try a different name, city or mobile number.'}</p></div>:<div className="orders-grid">{filteredOrders.map(order=><article className="order-card" key={order.id}><div className="order-card-head"><div><span className="order-id">ORDER #{String(order.id).padStart(4,'0')}</span><h3>{order.receiver_name}</h3></div><time>{new Date(order.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time></div><div className="order-details"><p><strong>Phone</strong><a href={`tel:${order.receiver_mobile}`}>{order.receiver_mobile}</a></p><p><strong>Address</strong><span>{order.receiver_address}, {order.receiver_city}, {order.receiver_state} {order.receiver_pin}</span></p></div><div className="order-status-row"><span className={`status-badge status-${order.status}`}>{order.status}</span><div><button className="decision-button approve-button" disabled={updatingOrder===order.id||order.status==='approved'} onClick={()=>updateOrderStatus(order.id,'approved')}>{updatingOrder===order.id?'Saving…':'Approve'}</button><button className="decision-button reject-button" disabled={updatingOrder===order.id||order.status==='rejected'} onClick={()=>updateOrderStatus(order.id,'rejected')}>{updatingOrder===order.id?'Saving…':'Reject'}</button></div></div>{order.status==='approved'&&(editingPackageId===order.id||!order.tracking_id||!order.package_weight)?<div className="package-details"><label className="package-field"><span>Tracking ID</span><input maxLength={100} placeholder="Enter courier tracking ID" value={order.tracking_id ?? ''} onChange={event=>setOrders(current=>current.map(item=>item.id===order.id?{...item,tracking_id:event.target.value}:item))}/></label><label className="package-field"><span>Package weight (g)</span><input type="number" min="1" max="100000" step="1" placeholder="Weight in grams" value={order.package_weight ?? ''} onChange={event=>setOrders(current=>current.map(item=>item.id===order.id?{...item,package_weight:event.target.value===''?null:Number(event.target.value)}:item))}/></label><button className="refresh-button save-package-button" disabled={updatingOrder===order.id} onClick={()=>savePackageDetails(order)}>{updatingOrder===order.id?'Saving…':'Save package details'}</button></div>:order.status==='approved'?<div className="package-summary"><div><span>Tracking ID</span><strong>{order.tracking_id}</strong></div><div><span>Package weight</span><strong>{Number(order.package_weight).toLocaleString('en-IN')} g</strong></div><button className="edit-package-button" aria-label={`Edit tracking and package weight for order ${order.id}`} title="Edit package details" onClick={()=>setEditingPackageId(order.id)}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 4 4 4M3 21l4.5-1 11-11a2.12 2.12 0 0 0-3-3l-11 11L3 21Z"/></svg></button></div>:null}<div className="order-images"><div><strong>Saree photos <span>{order.saree_photos.length}</span></strong><div className="thumbnail-row">{order.saree_photos.map((url,index)=><a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open saree photo ${index+1}`}><img src={url} alt={`Saree ${index+1}`}/></a>)}</div></div><a className="payment-link" href={order.payment_screenshot} target="_blank" rel="noreferrer"><Icon name="image" size={16}/> View payment screenshot <Icon name="arrow" size={14}/></a></div></article>)}</div>}<div className="print-sheet" aria-hidden="true">{Array.from({length: Math.ceil(approvedOrders.length / 4)}, (_, pageIndex) => <div className="print-page" key={pageIndex}>{approvedOrders.slice(pageIndex * 4, pageIndex * 4 + 4).map(order => <article className="address-label" key={order.id}><div className="label-recipient"><strong>To,</strong><p>Name: {order.receiver_name}</p><p>Address: {order.receiver_address}, {order.receiver_city}, {order.receiver_state}</p><p>Pincode: {order.receiver_pin}</p><p>PhoneNumber: {order.receiver_mobile}</p></div><div className="label-footer"><strong className="footer-id">C.ID-1596685081</strong><strong className="footer-brand-name">VANI COLLECTIONS</strong><p>H.No.:2-1-482/6/5, Sri Chaitanya<br/>School Backside, 2nd Line,<br/>Guttamallaram, Manuguru-507 117</p><p>Cell : 9494730968 (WhatsApp)</p></div></article>)}</div>)}</div></section>}
       </main>}
     </div>
   )

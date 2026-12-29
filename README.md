@@ -22,7 +22,7 @@ Vercel Blob uploads use short-lived client upload tokens. Only JPG, PNG, WebP, a
 
 ## Order data
 
-Each `orders` row stores the receiver's name, mobile number, address, city, state, six-digit PIN, an array of saree image URLs, a payment screenshot URL, and its submission timestamp. Admin access is protected by `ADMIN_PASSWORD`; only authorized GET requests can list orders. Customer POST submissions are validated server-side.
+Each `orders` row stores the receiver's name, mobile number, address, city, state, six-digit PIN, an array of saree image URLs, a payment screenshot URL, approval status, tracking ID, package weight in grams, and its submission timestamp. Admin access is protected by `ADMIN_PASSWORD`; only authorized requests can list and update orders. Customer POST submissions are validated server-side. Admins can download the supplied `ArticleDetails` bulk workbook for approved orders on the selected day; an order is included only when its tracking ID and package weight are saved. Sender name and company name are populated with the configured Vani Collections values.
 
 ## Scripts
 
