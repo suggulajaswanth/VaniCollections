@@ -337,13 +337,7 @@ function App() {
               <div className="hero-promise"><span><Icon name="check" size={15} /></span> Carefully packed. Sent with love.</div>
               <img className="customer-brand-image" src="/image.png" alt="Vani Collections" />
             </div>
-            <div className="hero-art" role="img" aria-label="Illustration of a woman wearing a traditional saree">
-              <div className="art-sun" /><div className="art-orbit" /><div className="art-flower flower-one">✳</div><div className="art-flower flower-two">✳</div>
-              <div className="art-caption"><span>THE</span><strong>VANI<br />EDIT</strong><i>EST. WITH LOVE</i></div>
-              <div className="sari-figure"><div className="sari-hair"/><div className="sari-face"/><div className="sari-neck"/><div className="sari-body"/><div className="sari-drape"/><div className="sari-arm"/><div className="sari-earring"/></div>
-              <span className="art-label">HANDPICKED, ALWAYS</span>
-            </div>
-            <div className="hero-index">01 <span /> 02</div>
+
           </section>
 
           <section className="form-section" id="order-form">
