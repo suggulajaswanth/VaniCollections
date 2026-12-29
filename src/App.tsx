@@ -77,11 +77,19 @@ function App() {
     setBusy(true)
     try {
       const uploadImage = async (file: File) => {
-        const result = await upload(`orders/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`, file, {
-          access: 'public', handleUploadUrl: '/api/upload',
-          clientPayload: JSON.stringify({ contentType: file.type }),
-        })
-        return result.url
+        try {
+          const result = await upload(`orders/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`, file, {
+            access: 'public', handleUploadUrl: '/api/upload',
+            clientPayload: JSON.stringify({ contentType: file.type }),
+          })
+          return result.url
+        } catch (error) {
+          const message = error instanceof Error ? error.message : ''
+          if (message.includes('retrieve the client token')) {
+            throw new Error('Vercel could not issue an image upload token. Check that BLOB_READ_WRITE_TOKEN is enabled for this deployment, then check Vercel → Logs → Functions → /api/upload for the exact error.', { cause: error })
+          }
+          throw error
+        }
       }
       const [sareePhotos, paymentScreenshot] = await Promise.all([
         Promise.all(sarees.map(uploadImage)), uploadImage(payment),

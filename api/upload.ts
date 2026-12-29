@@ -56,6 +56,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json(jsonResponse)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Upload failed.'
-    return res.status(400).json({ error: message })
+    console.error('Vercel Blob token/upload callback failed:', message)
+    const status = !process.env.BLOB_READ_WRITE_TOKEN ? 503 : 400
+    return res.status(status).json({ error: message })
   }
 }
