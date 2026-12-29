@@ -50,11 +50,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const [order] = await sql`
       INSERT INTO orders (receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot)
       VALUES (${name.trim()}, ${city.trim()}, ${pin.trim()}, ${address.trim()}, ${mobile.trim()}, ${state.trim()}, ${JSON.stringify(sareePhotos)}, ${body.paymentScreenshot})
-      RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, created_at
+      RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at
     `
     return res.status(201).json({ order })
   }
-  if (req.method === 'GET') {
+  if (req.method === 'GET' || req.method === 'PATCH') {
     const adminPassword = process.env.ADMIN_PASSWORD
     if (!adminPassword) return jsonError(res, 503, 'Admin is not configured yet.')
     const authorization = req.headers.authorization
@@ -65,9 +65,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return jsonError(res, 401, 'Incorrect admin password.')
     }
     const sql = neon(process.env.DATABASE_URL)
-    const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, created_at FROM orders ORDER BY created_at DESC`
+    if (req.method === 'PATCH') {
+      const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as { id?: unknown; status?: unknown }
+      if (!body || !Number.isSafeInteger(Number(body.id)) || Number(body.id) < 1) return jsonError(res, 400, 'A valid order ID is required.')
+      if (body.status !== 'approved' && body.status !== 'rejected') return jsonError(res, 400, 'Status must be approved or rejected.')
+      const [order] = await sql`
+        UPDATE orders SET status = ${body.status}
+        WHERE id = ${Number(body.id)}
+        RETURNING id, status
+      `
+      if (!order) return jsonError(res, 404, 'Order not found.')
+      return res.status(200).json({ order })
+    }
+    const orders = await sql`SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at FROM orders ORDER BY created_at DESC`
     return res.status(200).json({ orders })
   }
-  res.setHeader('Allow', 'GET, POST')
+  res.setHeader('Allow', 'GET, POST, PATCH')
   return jsonError(res, 405, 'Method not allowed.')
 }

@@ -12,10 +12,11 @@ type Order = {
   receiver_state: string
   saree_photos: string[]
   payment_screenshot: string
+  status: 'pending' | 'approved' | 'rejected'
   created_at: string
 }
 
-type FormFields = Omit<Order, 'id' | 'saree_photos' | 'payment_screenshot' | 'created_at'>
+type FormFields = Omit<Order, 'id' | 'saree_photos' | 'payment_screenshot' | 'status' | 'created_at'>
 
 const initialFields: FormFields = {
   receiver_city: '',
@@ -49,6 +50,11 @@ function App() {
   const [authenticated, setAuthenticated] = useState(false)
   const [adminError, setAdminError] = useState('')
   const [query, setQuery] = useState('')
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const today = new Date()
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  })
+  const [updatingOrder, setUpdatingOrder] = useState<number | null>(null)
   const sareeInput = useRef<HTMLInputElement>(null)
   const paymentInput = useRef<HTMLInputElement>(null)
 
@@ -119,9 +125,34 @@ function App() {
     catch (error) { setAdminError(error instanceof Error ? error.message : 'Unable to sign in') }
   }
 
-  const filteredOrders = orders.filter(order =>
+  const ordersForDay = orders.filter(order => {
+    const created = new Date(order.created_at)
+    const orderDay = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`
+    return !selectedDay || orderDay === selectedDay
+  })
+  const filteredOrders = ordersForDay.filter(order =>
     `${order.receiver_name} ${order.receiver_city} ${order.receiver_mobile} ${order.receiver_state}`.toLowerCase().includes(query.toLowerCase()),
   )
+  const approvedOrders = ordersForDay.filter(order => order.status === 'approved')
+
+  const updateOrderStatus = async (id: number, status: 'approved' | 'rejected') => {
+    setUpdatingOrder(id)
+    setAdminError('')
+    try {
+      const response = await fetch('/api/orders', {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${adminKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, status }),
+      })
+      const data = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(data.error || 'Could not update order status.')
+      setOrders(current => current.map(order => order.id === id ? { ...order, status } : order))
+    } catch (error) {
+      setAdminError(error instanceof Error ? error.message : 'Could not update order status.')
+    } finally {
+      setUpdatingOrder(null)
+    }
+  }
 
   return (
     <div className="site-shell">
@@ -179,7 +210,7 @@ function App() {
         </main>
         <footer className="site-footer"><a className="brand footer-brand" href="#top"><span className="brand-mark"><Icon name="spark" size={18}/></span><span><strong>VANI</strong><small>COLLECTIONS</small></span></a><span>Made with love, for the moments you’ll remember.</span><span>© Vani Collections</span></footer>
       </> : <main className="admin-main" id="top"><div className="admin-header"><div><div className="eyebrow"><span/> ORDER MANAGEMENT</div><h1>Your orders,<br/><em>all in one place.</em></h1></div><span className="order-count">{orders.length} TOTAL ORDERS</span></div>
-        {!authenticated ? <form className="admin-login" onSubmit={adminLogin}><span className="login-icon"><Icon name="lock" size={22}/></span><h2>Welcome back.</h2><p>Enter your admin password to view submitted orders.</p><label className="field"><span>Admin password</span><input autoFocus required type="password" placeholder="Enter your password" value={adminKey} onChange={e=>setAdminKey(e.target.value)}/></label>{adminError&&<div className="form-message error">{adminError}</div>}<button className="submit-button" type="submit">Open dashboard <Icon name="arrow" size={17}/></button></form> : <section className="dashboard"><div className="dashboard-toolbar"><div><h2>Submitted orders</h2><p>Every customer submission, in order.</p></div><div className="toolbar-actions"><input aria-label="Search orders" placeholder="Search name, city…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="refresh-button" onClick={()=>loadOrders(adminKey).catch((error:Error)=>setAdminError(error.message))}>Refresh</button></div></div>{adminError&&<div className="form-message error">{adminError}</div>}{filteredOrders.length===0?<div className="empty-state"><span className="login-icon"><Icon name="image" size={22}/></span><h3>{orders.length===0?'No orders just yet.':'No matching orders.'}</h3><p>{orders.length===0?'New customer submissions will show up here.':'Try a different name, city or mobile number.'}</p></div>:<div className="orders-grid">{filteredOrders.map(order=><article className="order-card" key={order.id}><div className="order-card-head"><div><span className="order-id">ORDER #{String(order.id).padStart(4,'0')}</span><h3>{order.receiver_name}</h3></div><time>{new Date(order.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time></div><div className="order-details"><p><strong>Phone</strong><a href={`tel:${order.receiver_mobile}`}>{order.receiver_mobile}</a></p><p><strong>Address</strong><span>{order.receiver_address}, {order.receiver_city}, {order.receiver_state} {order.receiver_pin}</span></p></div><div className="order-images"><div><strong>Saree photos <span>{order.saree_photos.length}</span></strong><div className="thumbnail-row">{order.saree_photos.map((url,index)=><a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open saree photo ${index+1}`}><img src={url} alt={`Saree ${index+1}`}/></a>)}</div></div><a className="payment-link" href={order.payment_screenshot} target="_blank" rel="noreferrer"><Icon name="image" size={16}/> View payment screenshot <Icon name="arrow" size={14}/></a></div></article>)}</div>}</section>}
+        {!authenticated ? <form className="admin-login" onSubmit={adminLogin}><span className="login-icon"><Icon name="lock" size={22}/></span><h2>Welcome back.</h2><p>Enter your admin password to view submitted orders.</p><label className="field"><span>Admin password</span><input autoFocus required type="password" placeholder="Enter your password" value={adminKey} onChange={e=>setAdminKey(e.target.value)}/></label>{adminError&&<div className="form-message error">{adminError}</div>}<button className="submit-button" type="submit">Open dashboard <Icon name="arrow" size={17}/></button></form> : <section className="dashboard"><div className="dashboard-toolbar"><div><h2>Submitted orders</h2><p>Review payment screenshots, decide order status, and print approved labels.</p></div><div className="toolbar-actions"><label className="day-filter">Order day<input aria-label="Filter orders by day" type="date" value={selectedDay} onChange={e=>setSelectedDay(e.target.value)}/></label><input aria-label="Search orders" placeholder="Search name, city…" value={query} onChange={e=>setQuery(e.target.value)}/><button className="refresh-button" onClick={()=>loadOrders(adminKey).catch((error:Error)=>setAdminError(error.message))}>Refresh</button></div></div><div className="approval-toolbar"><span>{filteredOrders.length} orders · {approvedOrders.length} approved for labels</span><button className="refresh-button" disabled={approvedOrders.length===0} onClick={()=>window.print()}>Print approved labels</button></div>{adminError&&<div className="form-message error">{adminError}</div>}{filteredOrders.length===0?<div className="empty-state"><span className="login-icon"><Icon name="image" size={22}/></span><h3>{orders.length===0?'No orders just yet.':'No matching orders.'}</h3><p>{orders.length===0?'New customer submissions will show up here.':'Try a different name, city or mobile number.'}</p></div>:<div className="orders-grid">{filteredOrders.map(order=><article className="order-card" key={order.id}><div className="order-card-head"><div><span className="order-id">ORDER #{String(order.id).padStart(4,'0')}</span><h3>{order.receiver_name}</h3></div><time>{new Date(order.created_at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'})}</time></div><div className="order-details"><p><strong>Phone</strong><a href={`tel:${order.receiver_mobile}`}>{order.receiver_mobile}</a></p><p><strong>Address</strong><span>{order.receiver_address}, {order.receiver_city}, {order.receiver_state} {order.receiver_pin}</span></p></div><div className="order-status-row"><span className={`status-badge status-${order.status}`}>{order.status}</span><div><button className="decision-button approve-button" disabled={updatingOrder===order.id||order.status==='approved'} onClick={()=>updateOrderStatus(order.id,'approved')}>{updatingOrder===order.id?'Saving…':'Approve'}</button><button className="decision-button reject-button" disabled={updatingOrder===order.id||order.status==='rejected'} onClick={()=>updateOrderStatus(order.id,'rejected')}>{updatingOrder===order.id?'Saving…':'Reject'}</button></div></div><div className="order-images"><div><strong>Saree photos <span>{order.saree_photos.length}</span></strong><div className="thumbnail-row">{order.saree_photos.map((url,index)=><a key={url} href={url} target="_blank" rel="noreferrer" aria-label={`Open saree photo ${index+1}`}><img src={url} alt={`Saree ${index+1}`}/></a>)}</div></div><a className="payment-link" href={order.payment_screenshot} target="_blank" rel="noreferrer"><Icon name="image" size={16}/> View payment screenshot <Icon name="arrow" size={14}/></a></div></article>)}</div>}<div className="print-sheet" aria-hidden="true">{Array.from({length: Math.ceil(approvedOrders.length / 4)}, (_, pageIndex) => <div className="print-page" key={pageIndex}>{approvedOrders.slice(pageIndex * 4, pageIndex * 4 + 4).map(order => <article className="address-label" key={order.id}><div className="label-recipient"><strong>To,</strong><p>Name: {order.receiver_name}</p><p>Address: {order.receiver_address}, {order.receiver_city}, {order.receiver_state}</p><p>Pincode: {order.receiver_pin}</p><p>PhoneNumber: {order.receiver_mobile}</p></div><div className="label-footer"><div className="footer-heading">---------Footer---------------------</div><strong className="footer-id">C.ID-1596685081</strong><strong className="footer-brand-name">VANI COLLECTIONS</strong><p>H.No.:2-1-482/6/5, Sri Chaitanya School Backside, 2nd Line,<br/>Guttamallaram, Manuguru-507 117</p><p>Cell : 9494730968 (WhatsApp)</p></div></article>)}</div>)}</div></section>}
       </main>}
     </div>
   )
