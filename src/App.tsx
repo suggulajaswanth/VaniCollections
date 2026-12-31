@@ -399,10 +399,10 @@ function App() {
     if (measurementSheet) {
       Object.assign(measurementSheet.style, { display: 'block', position: 'fixed', left: '-10000px', top: '0', width: '194mm', visibility: 'hidden' })
       measurementSheet.querySelectorAll<HTMLElement>('.print-page').forEach(page => {
-        Object.assign(page.style, { display: 'grid', width: '194mm', height: '281mm', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: '115mm', gap: '5mm' })
+        Object.assign(page.style, { display: 'grid', width: '194mm', height: '281mm', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: '120mm', gap: '5mm' })
       })
       measurementSheet.querySelectorAll<HTMLElement>('.address-label').forEach(label => {
-        Object.assign(label.style, { display: 'flex', width: '100%', height: '115mm', boxSizing: 'border-box', padding: '4mm', flexDirection: 'column', justifyContent: 'space-between', overflow: 'hidden', fontFamily: 'Arial, sans-serif' })
+        Object.assign(label.style, { display: 'flex', width: '100%', height: '120mm', boxSizing: 'border-box', padding: '4mm', flexDirection: 'column', justifyContent: 'space-between', overflow: 'hidden', fontFamily: 'Arial, sans-serif' })
         const recipient = label.querySelector<HTMLElement>('.label-recipient')
         const footer = label.querySelector<HTMLElement>('.label-footer')
         if (recipient) {
