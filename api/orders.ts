@@ -86,7 +86,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       FROM orders WHERE id = ${orderId} AND customer_edit_code_hash = ${hashEditCode(editCode)}
     `
     if (!order) return jsonError(res, 404, 'Order not found. Check the order number and edit code.')
-    if (order.status !== 'pending') return jsonError(res, 409, 'This order can no longer be edited because it has already been reviewed.')
+    if (order.status !== 'pending') return jsonError(res, 409, 'This order can no longer be edited because it has already been reviewed. Please place a new order if you need to make changes.')
     return res.status(200).json({ order })
   }
   if (req.method === 'PATCH') {
@@ -105,7 +105,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE id = ${orderId} AND customer_edit_code_hash = ${hashEditCode(body.customerEditCode)} AND status = 'pending'
         RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at
       `
-      if (!order) return jsonError(res, 409, 'Could not edit this order. Check the order number and edit code; only pending orders can be edited.')
+      if (!order) return jsonError(res, 409, 'Could not edit this order. Check the order number and edit code; only pending orders can be edited. If it has already been reviewed, please place a new order.')
       return res.status(200).json({ order })
     }
   }
