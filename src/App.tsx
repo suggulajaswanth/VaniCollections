@@ -153,7 +153,17 @@ function App() {
   const [view, setView] = useState<'customer' | 'admin'>('customer')
   const [fields, setFields] = useState(initialFields)
   const [sarees, setSarees] = useState<File[]>([])
+  const [savedSarees, setSavedSarees] = useState<string[]>([])
   const [payment, setPayment] = useState<File | null>(null)
+  const [savedPayment, setSavedPayment] = useState<string | null>(null)
+  const [editingCustomerOrder, setEditingCustomerOrder] = useState<{ id: number; code: string } | null>(null)
+  const [customerEditLookupOpen, setCustomerEditLookupOpen] = useState(false)
+  const [customerEditOrderId, setCustomerEditOrderId] = useState('')
+  const [customerEditCode, setCustomerEditCode] = useState('')
+  const [customerEditError, setCustomerEditError] = useState('')
+  const [customerEditLoading, setCustomerEditLoading] = useState(false)
+  const [customerEditInfo, setCustomerEditInfo] = useState<{ id: number; code: string } | null>(null)
+  const [lastSaveWasEdit, setLastSaveWasEdit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [orders, setOrders] = useState<Order[]>([])
@@ -178,17 +188,18 @@ function App() {
   const paymentInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!previewImage && !orderStatusConfirmation && !orderConfirmed) return
+    if (!previewImage && !orderStatusConfirmation && !orderConfirmed && !customerEditLookupOpen) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setPreviewImage(null)
         setOrderStatusConfirmation(null)
         setOrderConfirmed(false)
+        setCustomerEditLookupOpen(false)
       }
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [previewImage, orderStatusConfirmation, orderConfirmed])
+  }, [previewImage, orderStatusConfirmation, orderConfirmed, customerEditLookupOpen])
 
   const loadOrders = useCallback(async (key: string) => {
     setLoadingOrders(true)
@@ -208,15 +219,70 @@ function App() {
     const selected = Array.from(files)
     const allowed = selected.filter(file => file.type.startsWith('image/'))
     if (allowed.length !== selected.length) setMessage('Please choose image files only.')
-    if (type === 'saree') setSarees(current => [...current, ...allowed].slice(0, 8))
-    else if (allowed[0]) setPayment(allowed[0])
+    if (type === 'saree') {
+      const remaining = Math.max(0, 8 - savedSarees.length - sarees.length)
+      if (allowed.length > remaining) setMessage(`You can add up to ${remaining} more saree photo${remaining === 1 ? '' : 's'}.`)
+      setSarees(current => [...current, ...allowed].slice(0, remaining))
+    } else if (allowed[0]) setPayment(allowed[0])
+  }
+
+  const showCustomerEditLookup = () => {
+    setCustomerEditError('')
+    try {
+      const last = localStorage.getItem('vani-last-order-edit')
+      if (last) {
+        const saved = JSON.parse(last) as { id: number; code: string }
+        setCustomerEditOrderId(String(saved.id))
+        setCustomerEditCode(saved.code)
+      }
+    } catch { /* Continue with manual lookup. */ }
+    setCustomerEditLookupOpen(true)
+  }
+
+  const closeCustomerEditLookup = () => {
+    setCustomerEditLookupOpen(false)
+    setCustomerEditError('')
+  }
+
+  const openCustomerOrder = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setCustomerEditError('')
+    setCustomerEditLoading(true)
+    try {
+      const response = await fetch(`/api/orders?orderId=${encodeURIComponent(customerEditOrderId)}&editCode=${encodeURIComponent(customerEditCode)}`)
+      const data = await response.json() as { order?: Order; error?: string }
+      if (!response.ok || !data.order) throw new Error(data.error || 'Could not find that order.')
+      const order = data.order
+      setFields({ receiver_name: order.receiver_name, receiver_city: order.receiver_city, receiver_pin: order.receiver_pin, receiver_address: order.receiver_address, receiver_mobile: order.receiver_mobile, receiver_state: order.receiver_state })
+      setSavedSarees(order.saree_photos)
+      setSavedPayment(order.payment_screenshot)
+      setEditingCustomerOrder({ id: order.id, code: customerEditCode })
+      setCustomerEditInfo(null)
+      setCustomerEditLookupOpen(false)
+      setMessage('Your order is loaded. Make changes below and save when you are ready.')
+      document.getElementById('order-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    } catch (error) {
+      setCustomerEditError(error instanceof Error ? error.message : 'Could not load that order.')
+    } finally { setCustomerEditLoading(false) }
+  }
+
+  const cancelCustomerEdit = () => {
+    setEditingCustomerOrder(null)
+    setFields(initialFields)
+    setSarees([])
+    setSavedSarees([])
+    setPayment(null)
+    setSavedPayment(null)
+    setMessage('')
+    if (sareeInput.current) sareeInput.current.value = ''
+    if (paymentInput.current) paymentInput.current.value = ''
   }
 
   const submitOrder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setMessage('')
-    if (sarees.length === 0) { setMessage('Please add at least one saree photo.'); return }
-    if (!payment) { setMessage('Please upload your payment confirmation screenshot.'); return }
+    if (savedSarees.length + sarees.length === 0) { setMessage('Please add at least one saree photo.'); return }
+    if (!payment && !savedPayment) { setMessage('Please upload your payment confirmation screenshot.'); return }
     setBusy(true)
     try {
       const uploadImage = async (file: File) => {
@@ -234,20 +300,37 @@ function App() {
           throw error
         }
       }
-      const [sareePhotos, paymentScreenshot] = await Promise.all([
-        Promise.all(sarees.map(uploadImage)), uploadImage(payment),
+      const [newSareePhotos, newPaymentScreenshot] = await Promise.all([
+        Promise.all(sarees.map(uploadImage)), payment ? uploadImage(payment) : Promise.resolve(null),
       ])
+      const sareePhotos = [...savedSarees, ...newSareePhotos]
+      const paymentScreenshot = newPaymentScreenshot ?? savedPayment
+      if (!paymentScreenshot) throw new Error('Please upload your payment confirmation screenshot.')
+      const editing = editingCustomerOrder
+      setLastSaveWasEdit(Boolean(editing))
       const response = await fetch('/api/orders', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...fields, sareePhotos, paymentScreenshot }),
+        method: editing ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fields, sareePhotos, paymentScreenshot, ...(editing ? { id: editing.id, customerEditCode: editing.code } : {}) }),
       })
-      const data = await response.json() as { error?: string }
-      if (!response.ok) throw new Error(data.error || 'Could not submit your order')
+      const data = await response.json() as { order?: Order; editCode?: string; error?: string }
+      if (!response.ok || !data.order) throw new Error(data.error || 'Could not save your order')
+      const editInfo = editing ? { id: editing.id, code: editing.code } : data.editCode ? { id: data.order.id, code: data.editCode } : null
+      setCustomerEditInfo(editInfo)
+      if (editInfo) {
+        try {
+          localStorage.setItem(`vani-order-edit-${editInfo.id}`, editInfo.code)
+          localStorage.setItem('vani-last-order-edit', JSON.stringify(editInfo))
+        } catch { /* Storage may be unavailable. */ }
+      }
       setFields(initialFields)
       setSarees([])
+      setSavedSarees([])
       setPayment(null)
+      setSavedPayment(null)
+      setEditingCustomerOrder(null)
       if (sareeInput.current) sareeInput.current.value = ''
       if (paymentInput.current) paymentInput.current.value = ''
+      setMessage('')
       setOrderConfirmed(true)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
@@ -368,6 +451,8 @@ function App() {
 
           <section className="form-section" id="order-form">
             <div className="form-intro"><div className="eyebrow"><span /> YOUR ORDER, YOUR WAY</div><h2>Let’s get it <em>to you.</em></h2><p>Just a few details and we’ll take it from here.</p></div>
+            <aside className="customer-edit-card"><span className="customer-edit-card-icon"><Icon name="spark" size={19}/></span><div className="customer-edit-card-copy"><strong>Already placed an order?</strong><span>Update your delivery details or photos before our team reviews it.</span></div><button type="button" className="customer-edit-link" onClick={showCustomerEditLookup}>Edit order <Icon name="arrow" size={16}/></button></aside>
+            {customerEditLookupOpen && <div className="customer-edit-backdrop" role="presentation" onClick={event=>{if(event.target===event.currentTarget)closeCustomerEditLookup()}}><section className="customer-edit-lookup" role="dialog" aria-modal="true" aria-labelledby="customer-edit-title" aria-describedby="customer-edit-description"><button type="button" className="customer-edit-close" aria-label="Close edit order dialog" onClick={closeCustomerEditLookup}>×</button><span className="customer-edit-dialog-icon"><Icon name="spark" size={21}/></span><h2 id="customer-edit-title">Find your order</h2><p id="customer-edit-description">Enter the order number and private edit code shown in your order confirmation. You can edit while the order is still pending review.</p><form onSubmit={openCustomerOrder}><label className="field"><span>Order number</span><input required inputMode="numeric" autoComplete="off" value={customerEditOrderId} onChange={event=>setCustomerEditOrderId(event.target.value.replace(/[^0-9]/g,''))} placeholder="For example, 123"/></label><label className="field"><span>Private edit code</span><input required autoCapitalize="none" autoComplete="off" maxLength={32} value={customerEditCode} onChange={event=>setCustomerEditCode(event.target.value.trim())} placeholder="32-character code"/></label>{customerEditError && <div className="form-message error" role="alert">{customerEditError}</div>}<button className="submit-button" type="submit" disabled={customerEditLoading}>{customerEditLoading?<><span className="loading-spinner" aria-hidden="true"/> Finding order…</>:'Find my order'}</button></form><div className="customer-edit-help"><Icon name="lock" size={15}/><span>Your edit code is private. Only someone with both details can access this order.</span></div></section></div>}
             <form className="order-form" onSubmit={submitOrder}>
               <div className="form-heading"><span className="step-number">01</span><div><h3>Delivery details</h3><p>Where should we send your Vani parcel?</p></div></div>
               <div className="field-grid">
@@ -381,14 +466,14 @@ function App() {
 
               <div className="form-heading media-heading"><span className="step-number">02</span><div><h3>Order & payment photos</h3><p>Help us match your order and confirm payment.</p></div></div>
               <div className="upload-grid">
-                <div className="upload-block"><div className="upload-title"><span>Saree photos <b>*</b></span><small>UP TO 8 PHOTOS</small></div><button className="upload-zone" type="button" onClick={() => sareeInput.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => {e.preventDefault();handleFiles(e.dataTransfer.files,'saree')}}><span className="upload-icon"><Icon name="image" size={21}/></span><strong>Choose saree photos</strong><span>or drag and drop here</span><small>JPG, PNG · up to 4 MB each</small></button><input ref={sareeInput} className="visually-hidden" type="file" accept="image/*" multiple onChange={e => handleFiles(e.target.files,'saree')}/>{sarees.length > 0 && <div className="file-list">{sarees.map((file,index)=><div className="file-chip" key={`${file.name}-${index}`}><Icon name="check" size={14}/><span>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} onClick={()=>setSarees(sarees.filter((_,i)=>i!==index))}>×</button></div>)}</div>}</div>
-                <div className="upload-block"><div className="upload-title"><span>Payment confirmation <b>*</b></span><small>SCREENSHOT</small></div><button className={`upload-zone payment-zone ${payment ? 'has-file' : ''}`} type="button" onClick={() => paymentInput.current?.click()}><span className="upload-icon"><Icon name={payment ? 'check' : 'upload'} size={21}/></span><strong>{payment ? payment.name : 'Upload payment screenshot'}</strong><span>{payment ? 'Tap to choose a different file' : 'Your successful payment screen'}</span><small>JPG, PNG · up to 4 MB</small></button><input ref={paymentInput} className="visually-hidden" type="file" accept="image/*" onChange={e => handleFiles(e.target.files,'payment')}/></div>
+                <div className="upload-block"><div className="upload-title"><span>Saree photos <b>*</b></span><small>{savedSarees.length + sarees.length}/8 PHOTOS</small></div><button className="upload-zone" type="button" onClick={() => sareeInput.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => {e.preventDefault();handleFiles(e.dataTransfer.files,'saree')}}><span className="upload-icon"><Icon name="image" size={21}/></span><strong>Choose saree photos</strong><span>or drag and drop here</span><small>JPG, PNG · up to 4 MB each</small></button><input ref={sareeInput} className="visually-hidden" type="file" accept="image/*" multiple onChange={e => handleFiles(e.target.files,'saree')}/>{savedSarees.length > 0 && <div className="file-list">{savedSarees.map((url,index)=><div className="file-chip" key={url}><Icon name="check" size={14}/><span>Saved photo {index+1}</span><button type="button" aria-label={`Remove saved photo ${index+1}`} onClick={()=>setSavedSarees(current=>current.filter((_,i)=>i!==index))}>×</button></div>)}</div>}{sarees.length > 0 && <div className="file-list">{sarees.map((file,index)=><div className="file-chip" key={`${file.name}-${index}`}><Icon name="check" size={14}/><span>{file.name}</span><button type="button" aria-label={`Remove ${file.name}`} onClick={()=>setSarees(current=>current.filter((_,i)=>i!==index))}>×</button></div>)}</div>}</div>
+                <div className="upload-block"><div className="upload-title"><span>Payment confirmation <b>*</b></span><small>SCREENSHOT</small></div><button className={`upload-zone payment-zone ${payment || savedPayment ? 'has-file' : ''}`} type="button" onClick={() => paymentInput.current?.click()}><span className="upload-icon"><Icon name={payment || savedPayment ? 'check' : 'upload'} size={21}/></span><strong>{payment ? payment.name : savedPayment ? 'Payment screenshot saved' : 'Upload payment screenshot'}</strong><span>{payment || savedPayment ? 'Tap to replace the screenshot' : 'Your successful payment screen'}</span><small>JPG, PNG · up to 4 MB</small></button><input ref={paymentInput} className="visually-hidden" type="file" accept="image/*" onChange={e => handleFiles(e.target.files,'payment')}/></div>
               </div>
               {message && <div className={`form-message ${message.startsWith('Your order') ? 'success' : 'error'}`} role="status">{message}</div>}
-              <div className="submit-row"><button className="submit-button" type="submit" disabled={busy}>{busy ? <><span className="loading-spinner" aria-hidden="true"/> Sending your details…</> : <>Send my order details <Icon name="arrow" size={17}/></>}</button><span><Icon name="lock" size={14}/> Your details are only shared with our team.</span></div>
+              <div className="submit-row"><button className="submit-button" type="submit" disabled={busy}>{busy ? <><span className="loading-spinner" aria-hidden="true"/> Saving your details…</> : <>{editingCustomerOrder ? 'Save order changes' : 'Send my order details'} <Icon name="arrow" size={17}/></>}</button>{editingCustomerOrder && <button className="customer-edit-cancel" type="button" onClick={cancelCustomerEdit}>Cancel editing</button>}<span><Icon name="lock" size={14}/> Your details are only shared with our team.</span></div>
             </form>
           </section>
-          {orderConfirmed && <div className="confirm-backdrop" role="presentation" onClick={event=>{if(event.target===event.currentTarget)setOrderConfirmed(false)}}><section className="confirm-modal customer-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="customer-confirm-title" aria-describedby="customer-confirm-description"><button type="button" className="image-preview-close customer-confirm-close" aria-label="Close order confirmation" onClick={()=>setOrderConfirmed(false)}>×</button><span className="confirm-icon confirm-icon-approve" aria-hidden="true">✓</span><h2 id="customer-confirm-title">Order confirmed!</h2><p id="customer-confirm-description">Your order details and payment screenshot have been submitted. Our team will review them and get back to you.</p><div className="confirm-actions"><button type="button" className="confirm-reject confirm-approve" onClick={()=>{setOrderConfirmed(false);document.getElementById('order-form')?.scrollIntoView({behavior:'smooth',block:'start'})}}>Continue ordering</button></div></section></div>}
+          {orderConfirmed && <div className="confirm-backdrop" role="presentation" onClick={event=>{if(event.target===event.currentTarget)setOrderConfirmed(false)}}><section className="confirm-modal customer-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="customer-confirm-title" aria-describedby="customer-confirm-description"><button type="button" className="image-preview-close customer-confirm-close" aria-label="Close order confirmation" onClick={()=>setOrderConfirmed(false)}>×</button><span className="confirm-icon confirm-icon-approve" aria-hidden="true">✓</span><h2 id="customer-confirm-title">{lastSaveWasEdit ? 'Order updated!' : 'Order confirmed!'}</h2><p id="customer-confirm-description">{lastSaveWasEdit ? 'Your changes have been saved. Our team will review the updated order.' : 'Your order details and payment screenshot have been submitted. Our team will review them and get back to you.'}</p>{customerEditInfo && <div className="customer-edit-code"><strong>Order number: {customerEditInfo.id}</strong><span>Private edit code</span><code>{customerEditInfo.code}</code><small>Save this code. You need it with your order number to edit this order later.</small></div>}<div className="confirm-actions">{customerEditInfo && <button type="button" className="confirm-cancel" onClick={()=>{setOrderConfirmed(false);setCustomerEditOrderId(String(customerEditInfo.id));setCustomerEditCode(customerEditInfo.code);setCustomerEditLookupOpen(true);document.getElementById('order-form')?.scrollIntoView({behavior:'smooth',block:'start'})}}>Edit this order</button>}<button type="button" className="confirm-reject confirm-approve" onClick={()=>{setOrderConfirmed(false);document.getElementById('order-form')?.scrollIntoView({behavior:'smooth',block:'start'})}}>Continue ordering</button></div></section></div>}
         </main>
         <footer className="site-footer"><a className="brand footer-brand" href="#top"><span className="brand-mark"><Icon name="spark" size={18}/></span><span><strong>VANI</strong><small>COLLECTIONS</small></span></a><span>Made with love, for the moments you’ll remember.</span><a className="whatsapp-contact" href="https://wa.me/919494730968" target="_blank" rel="noreferrer">WhatsApp: 9494730968</a><span>© Vani Collections</span></footer>
       </> : <main className={`admin-main ${authenticated ? 'admin-orders-view' : ''}`} id="top">{!authenticated && <div className="admin-header"><div><div className="eyebrow"><span/> ORDER MANAGEMENT</div><h1>Your orders,<br/><em>all in one place.</em></h1></div><span className="order-count">{orders.length} TOTAL ORDERS</span></div>}

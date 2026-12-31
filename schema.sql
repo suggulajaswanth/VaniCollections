@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS orders (
   receiver_state TEXT NOT NULL,
   saree_photos JSONB NOT NULL CHECK (jsonb_typeof(saree_photos) = 'array'),
   payment_screenshot TEXT NOT NULL,
+  customer_edit_code_hash TEXT,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
   tracking_id TEXT,
   package_weight NUMERIC(10, 2) CHECK (package_weight IS NULL OR package_weight > 0),
@@ -17,6 +18,9 @@ CREATE TABLE IF NOT EXISTS orders (
 ALTER TABLE orders
   ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending'
   CHECK (status IN ('pending', 'approved', 'rejected'));
+
+ALTER TABLE orders
+  ADD COLUMN IF NOT EXISTS customer_edit_code_hash TEXT;
 
 ALTER TABLE orders
   ADD COLUMN IF NOT EXISTS tracking_id TEXT,

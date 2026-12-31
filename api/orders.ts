@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { neon } from '@neondatabase/serverless'
 import { head } from '@vercel/blob'
@@ -18,41 +18,96 @@ function validBlobUrl(value: unknown): value is string {
   } catch { return false }
 }
 
+function hashEditCode(code: string) {
+  return createHash('sha256').update(code).digest('hex')
+}
+
+type ValidatedCustomerOrder = { name: string; city: string; pin: string; address: string; mobile: string; state: string; sareePhotos: string[]; paymentScreenshot: string }
+
+function validateCustomerOrder(body: Record<string, unknown>): ValidatedCustomerOrder | { error: string } {
+  const fields = ['receiver_name', 'receiver_city', 'receiver_pin', 'receiver_address', 'receiver_mobile', 'receiver_state'] as const
+  const values = fields.map(field => body[field])
+  if (values.some(value => typeof value !== 'string' || !value.trim() || value.length > MAX_FIELD_LENGTH)) {
+    return { error: 'Please complete all delivery details.' }
+  }
+  const [name, city, pin, address, mobile, state] = values as string[]
+  if (!/^\d{6}$/.test(pin.trim())) return { error: 'Enter a valid 6-digit PIN code.' }
+  if (!/^[0-9+()\s-]{8,16}$/.test(mobile.trim())) return { error: 'Enter a valid mobile number.' }
+  const sareePhotos = body.sareePhotos
+  if (!Array.isArray(sareePhotos) || sareePhotos.length < 1 || sareePhotos.length > 8 || !sareePhotos.every(validBlobUrl)) {
+    return { error: 'Add between 1 and 8 valid saree photos.' }
+  }
+  if (!validBlobUrl(body.paymentScreenshot)) return { error: 'Upload a valid payment confirmation screenshot.' }
+  return { name: name.trim(), city: city.trim(), pin: pin.trim(), address: address.trim(), mobile: mobile.trim(), state: state.trim(), sareePhotos, paymentScreenshot: body.paymentScreenshot as string }
+}
+
+async function verifyCustomerImages(res: VercelResponse, sareePhotos: string[], paymentScreenshot: string) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+    jsonError(res, 503, 'Image storage is not configured yet.')
+    return false
+  }
+  try {
+    const uploadedImages = await Promise.all([...sareePhotos, paymentScreenshot].map(url => head(url)))
+    if (uploadedImages.some(image => !image.pathname.startsWith('orders/'))) {
+      jsonError(res, 400, 'The uploaded images are invalid.')
+      return false
+    }
+    return true
+  } catch {
+    jsonError(res, 400, 'One or more uploaded images could not be verified.')
+    return false
+  }
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!process.env.DATABASE_URL) return jsonError(res, 503, 'Database is not configured yet.')
   if (req.method === 'POST') {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) as Record<string, unknown> : req.body as Record<string, unknown>
     if (!body || typeof body !== 'object') return jsonError(res, 400, 'Invalid order details.')
-    const fields = ['receiver_name', 'receiver_city', 'receiver_pin', 'receiver_address', 'receiver_mobile', 'receiver_state'] as const
-    const values = fields.map(field => body[field])
-    if (values.some(value => typeof value !== 'string' || !value.trim() || value.length > MAX_FIELD_LENGTH)) {
-      return jsonError(res, 400, 'Please complete all delivery details.')
-    }
-    const [name, city, pin, address, mobile, state] = values as string[]
-    if (!/^\d{6}$/.test(pin.trim())) return jsonError(res, 400, 'Enter a valid 6-digit PIN code.')
-    if (!/^[0-9+()\s-]{8,16}$/.test(mobile.trim())) return jsonError(res, 400, 'Enter a valid mobile number.')
-    const sareePhotos = body.sareePhotos
-    if (!Array.isArray(sareePhotos) || sareePhotos.length < 1 || sareePhotos.length > 8 || !sareePhotos.every(validBlobUrl)) {
-      return jsonError(res, 400, 'Add between 1 and 8 valid saree photos.')
-    }
-    if (!validBlobUrl(body.paymentScreenshot)) return jsonError(res, 400, 'Upload a valid payment confirmation screenshot.')
-    const imageUrls = [...sareePhotos, body.paymentScreenshot]
-    if (!process.env.BLOB_READ_WRITE_TOKEN) return jsonError(res, 503, 'Image storage is not configured yet.')
-    try {
-      const uploadedImages = await Promise.all(imageUrls.map(url => head(url)))
-      if (uploadedImages.some(image => !image.pathname.startsWith('orders/'))) {
-        return jsonError(res, 400, 'The uploaded images are invalid.')
-      }
-    } catch {
-      return jsonError(res, 400, 'One or more uploaded images could not be verified.')
-    }
+    const validated = validateCustomerOrder(body)
+    if ('error' in validated) return jsonError(res, 400, validated.error)
+    if (!await verifyCustomerImages(res, validated.sareePhotos as string[], validated.paymentScreenshot as string)) return
+    const editCode = randomBytes(16).toString('hex')
     const sql = neon(process.env.DATABASE_URL)
     const [order] = await sql`
-      INSERT INTO orders (receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot)
-      VALUES (${name.trim()}, ${city.trim()}, ${pin.trim()}, ${address.trim()}, ${mobile.trim()}, ${state.trim()}, ${JSON.stringify(sareePhotos)}, ${body.paymentScreenshot})
+      INSERT INTO orders (receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, customer_edit_code_hash)
+      VALUES (${validated.name}, ${validated.city}, ${validated.pin}, ${validated.address}, ${validated.mobile}, ${validated.state}, ${JSON.stringify(validated.sareePhotos)}, ${validated.paymentScreenshot}, ${hashEditCode(editCode)})
       RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at
     `
-    return res.status(201).json({ order })
+    return res.status(201).json({ order, editCode })
+  }
+  if (req.method === 'GET' && req.query.orderId && req.query.editCode) {
+    const orderId = Number(req.query.orderId)
+    const editCode = String(req.query.editCode)
+    if (!Number.isSafeInteger(orderId) || orderId < 1 || !/^[a-f0-9]{32}$/.test(editCode)) return jsonError(res, 400, 'Enter a valid order number and edit code.')
+    const sql = neon(process.env.DATABASE_URL)
+    const [order] = await sql`
+      SELECT id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at
+      FROM orders WHERE id = ${orderId} AND customer_edit_code_hash = ${hashEditCode(editCode)}
+    `
+    if (!order) return jsonError(res, 404, 'Order not found. Check the order number and edit code.')
+    if (order.status !== 'pending') return jsonError(res, 409, 'This order can no longer be edited because it has already been reviewed.')
+    return res.status(200).json({ order })
+  }
+  if (req.method === 'PATCH') {
+    const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body) as Record<string, unknown>
+    if (body?.customerEditCode !== undefined) {
+      const orderId = Number(body.id)
+      if (!Number.isSafeInteger(orderId) || orderId < 1 || typeof body.customerEditCode !== 'string' || !/^[a-f0-9]{32}$/.test(body.customerEditCode)) {
+        return jsonError(res, 400, 'Enter a valid order number and edit code.')
+      }
+      const validated = validateCustomerOrder(body)
+      if ('error' in validated) return jsonError(res, 400, validated.error)
+      if (!await verifyCustomerImages(res, validated.sareePhotos as string[], validated.paymentScreenshot as string)) return
+      const sql = neon(process.env.DATABASE_URL)
+      const [order] = await sql`
+        UPDATE orders SET receiver_name = ${validated.name}, receiver_city = ${validated.city}, receiver_pin = ${validated.pin}, receiver_address = ${validated.address}, receiver_mobile = ${validated.mobile}, receiver_state = ${validated.state}, saree_photos = ${JSON.stringify(validated.sareePhotos)}, payment_screenshot = ${validated.paymentScreenshot}
+        WHERE id = ${orderId} AND customer_edit_code_hash = ${hashEditCode(body.customerEditCode)} AND status = 'pending'
+        RETURNING id, receiver_name, receiver_city, receiver_pin, receiver_address, receiver_mobile, receiver_state, saree_photos, payment_screenshot, status, created_at
+      `
+      if (!order) return jsonError(res, 409, 'Could not edit this order. Check the order number and edit code; only pending orders can be edited.')
+      return res.status(200).json({ order })
+    }
   }
   if (req.method === 'GET' || req.method === 'PATCH') {
     const adminPassword = process.env.ADMIN_PASSWORD
