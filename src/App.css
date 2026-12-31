@@ -35,6 +35,9 @@
 .confirm-modal{width:min(100%,440px);padding:32px;background:#fffdfa;border:1px solid #eee4d8;border-radius:12px;box-shadow:0 24px 80px #160e0960;text-align:center;animation:confirm-rise-in .22s ease-out}
 .confirm-icon{display:grid;place-items:center;width:48px;height:48px;margin:0 auto 18px;border:1px solid #edc9c2;border-radius:50%;background:#fcf0ee;color:#a9443a;font-size:25px;font-weight:700}
 .confirm-icon-approve{border-color:#b8d7c1;background:#edf6ef;color:#287344}
+.customer-confirm-modal{padding-top:42px}
+.customer-confirm-close{position:absolute}
+.customer-confirm-modal .confirm-actions{margin-top:6px}
 .confirm-modal h2{margin:0;color:#392d25;font-family:var(--serif);font-size:25px;font-weight:500}
 .confirm-modal p{margin:12px 0 26px;color:#756b61;font-size:14px;line-height:1.65}
 .confirm-modal p strong{color:#453a30}

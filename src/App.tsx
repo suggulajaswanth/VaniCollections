@@ -173,20 +173,22 @@ function App() {
   const [packageDrafts, setPackageDrafts] = useState<Record<number, PackageDraft>>({})
   const [previewImage, setPreviewImage] = useState<{ url: string; alt: string } | null>(null)
   const [orderStatusConfirmation, setOrderStatusConfirmation] = useState<{ order: Order; status: 'approved' | 'rejected' } | null>(null)
+  const [orderConfirmed, setOrderConfirmed] = useState(false)
   const sareeInput = useRef<HTMLInputElement>(null)
   const paymentInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!previewImage && !orderStatusConfirmation) return
+    if (!previewImage && !orderStatusConfirmation && !orderConfirmed) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setPreviewImage(null)
         setOrderStatusConfirmation(null)
+        setOrderConfirmed(false)
       }
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [previewImage, orderStatusConfirmation])
+  }, [previewImage, orderStatusConfirmation, orderConfirmed])
 
   const loadOrders = useCallback(async (key: string) => {
     setLoadingOrders(true)
@@ -246,8 +248,7 @@ function App() {
       setPayment(null)
       if (sareeInput.current) sareeInput.current.value = ''
       if (paymentInput.current) paymentInput.current.value = ''
-      setMessage('Your order details have been sent. Thank you!')
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      setOrderConfirmed(true)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
     } finally { setBusy(false) }
@@ -387,6 +388,7 @@ function App() {
               <div className="submit-row"><button className="submit-button" type="submit" disabled={busy}>{busy ? <><span className="loading-spinner" aria-hidden="true"/> Sending your details…</> : <>Send my order details <Icon name="arrow" size={17}/></>}</button><span><Icon name="lock" size={14}/> Your details are only shared with our team.</span></div>
             </form>
           </section>
+          {orderConfirmed && <div className="confirm-backdrop" role="presentation" onClick={event=>{if(event.target===event.currentTarget)setOrderConfirmed(false)}}><section className="confirm-modal customer-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="customer-confirm-title" aria-describedby="customer-confirm-description"><button type="button" className="image-preview-close customer-confirm-close" aria-label="Close order confirmation" onClick={()=>setOrderConfirmed(false)}>×</button><span className="confirm-icon confirm-icon-approve" aria-hidden="true">✓</span><h2 id="customer-confirm-title">Order confirmed!</h2><p id="customer-confirm-description">Your order details and payment screenshot have been submitted. Our team will review them and get back to you.</p><div className="confirm-actions"><button type="button" className="confirm-reject confirm-approve" onClick={()=>{setOrderConfirmed(false);document.getElementById('order-form')?.scrollIntoView({behavior:'smooth',block:'start'})}}>Continue ordering</button></div></section></div>}
         </main>
         <footer className="site-footer"><a className="brand footer-brand" href="#top"><span className="brand-mark"><Icon name="spark" size={18}/></span><span><strong>VANI</strong><small>COLLECTIONS</small></span></a><span>Made with love, for the moments you’ll remember.</span><a className="whatsapp-contact" href="https://wa.me/919494730968" target="_blank" rel="noreferrer">WhatsApp: 9494730968</a><span>© Vani Collections</span></footer>
       </> : <main className="admin-main" id="top"><div className="admin-header"><div><div className="eyebrow"><span/> ORDER MANAGEMENT</div><h1>Your orders,<br/><em>all in one place.</em></h1></div><span className="order-count">{orders.length} TOTAL ORDERS</span></div>
